@@ -88,8 +88,9 @@ export function Dial({ state, settings, now, size = 160, showRefreshTime = true 
         frame={{ width: p(24), height: p(24) }}
         contentShape={{ type: "capsule", style: "circular" }}>
         <ZStack frame={{ width: p(20), height: p(20) }}
-          background={{ style: colorWithAlpha(markerColor, 0.14), shape: "capsule" }}>
-          <Image systemName="hand.tap.fill" font={p(12)} foregroundStyle="secondaryLabel" />
+          contentShape={{ type: "capsule", style: "circular" }}>
+          <Image systemName="hand.tap.fill" font={p(12)}
+            foregroundStyle={app ? (value.expired ? "systemRed" : markerColor) : "secondaryLabel"} />
         </ZStack>
       </Button> : null}
     </HStack>
@@ -168,8 +169,9 @@ export function WidgetView({ state, settings, now, medium = false }: {
               frame={{ width: 24 * scale, height: 24 * scale }}
               contentShape={{ type: "capsule", style: "circular" }}>
               <ZStack frame={{ width: 20 * scale, height: 20 * scale }}
-                background={{ style: colorWithAlpha(pointColor(countdown(apps[0]?.expiresAt, now, settings.totalDays).progress), 0.14), shape: "capsule" }}>
-                <Image systemName="hand.tap.fill" font={12 * scale} foregroundStyle="secondaryLabel" />
+                contentShape={{ type: "capsule", style: "circular" }}>
+                <Image systemName="hand.tap.fill" font={12 * scale}
+                  foregroundStyle={apps[0] ? (countdown(apps[0].expiresAt, now, settings.totalDays).expired ? "systemRed" : pointColor(countdown(apps[0].expiresAt, now, settings.totalDays).progress)) : "secondaryLabel"} />
               </ZStack>
             </Button>
           </HStack>
