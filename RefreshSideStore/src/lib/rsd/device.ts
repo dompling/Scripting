@@ -39,6 +39,13 @@ async function connectOn(tunnel: RsdTunnel, port: number, label: string): Promis
   }
 }
 
+export class PostVerifyTunnelError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "PostVerifyTunnelError"
+  }
+}
+
 export interface OpenDeviceOptions {
   /** The reflected IPv4 alias, which is where remoted and the tunnel are reached. */
   address: string
@@ -118,14 +125,36 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
       channel.createListener(verified.preSharedKey))
     say(`the device opened a tunnel listener on ${listenerPort}`)
 
+    const ds: any = (globalThis as any).DeviceServices
     const vpn: any = (globalThis as any).VPN
-    if (vpn === undefined) throw new Error("this build has no VPN API")
-    const activeTunnel: RsdTunnel = await within(timeoutMs * 2, "opening the RSD tunnel",
-      vpn.localDevVPN.openRSDTunnel({
-        host: options.address,
-        port: listenerPort,
-        preSharedKey: verified.preSharedKey,
-      }), late => late.close())
+    const openTunnel = ds?.openRSDTunnel ? ds.openRSDTunnel.bind(ds) : vpn?.localDevVPN?.openRSDTunnel?.bind(vpn.localDevVPN)
+    const cancelOpening = ds?.cancelRSDTunnelOpening ? ds.cancelRSDTunnelOpening.bind(ds) : vpn?.localDevVPN?.cancelRSDTunnelOpening?.bind(vpn?.localDevVPN)
+    if (!openTunnel) throw new Error("this build has no RSD tunnel API")
+    const psk = new Uint8Array(verified.preSharedKey)
+    let activeTunnel: RsdTunnel
+    try {
+      activeTunnel = await within(timeoutMs * 2, "opening the RSD tunnel",
+        openTunnel({
+          host: options.address,
+          port: listenerPort,
+          preSharedKey: psk,
+          timeout: timeoutMs,
+        }), late => late.close())
+    } catch (error) {
+      try { await cancelOpening?.() } catch { /* best-effort */ }
+      const errObj = error as { code?: string; stage?: string; nativeCode?: number; message?: string } | null
+      const detail = errObj?.message ?? String(error)
+      const meta = [
+        `host=${options.address}`,
+        `port=${listenerPort}`,
+        `psk=${psk.length}B`,
+        errObj?.code ? `code=${errObj.code}` : "",
+        errObj?.stage ? `stage=${errObj.stage}` : "",
+        errObj?.nativeCode !== undefined ? `native=${errObj.nativeCode}` : "",
+      ].filter(Boolean).join(" ")
+      say(`openRSDTunnel 失败 (${meta}): ${detail}`)
+      throw new PostVerifyTunnelError(`${detail} (${meta})`)
+    }
     tunnel = activeTunnel
     const state = await within(timeoutMs, "reading the RSD tunnel state", activeTunnel.getState())
     if (typeof state.rsdPort !== "number") {
