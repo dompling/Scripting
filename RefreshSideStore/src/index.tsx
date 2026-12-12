@@ -4,6 +4,7 @@ import { shortDate, type AppRecord, type AppSort } from "./model"
 import { DEFAULT_BACKGROUNDS, normalizeBackground } from "./appearance"
 import { getSettings, readWidgetState, saveRppApps, saveSettings, Settings, WidgetState } from "./runtime"
 import { hasRppPairing, importRppPairingRecord, pairRppDevice, readExpiryViaRpp, rppHost, rppPort, saveRppHost, saveRppPort } from "./rpp-expiry"
+import { trace, traceBoot, traceReset } from "./lib/debug/trace"
 
 function SettingsView({ initialState }: { initialState: WidgetState }) {
   const [settings, setSettings] = useState(getSettings)
@@ -105,11 +106,13 @@ function SettingsView({ initialState }: { initialState: WidgetState }) {
           }
           const lines: string[] = []
           setScanLog("")
+          trace("ui", `扫描自签 clicked host=${host} port=${port} paired=${hasRppPairing()}`)
           const log = (message: string) => {
             lines.push(`${new Date().toISOString()} ${message}`)
             if (lines.length > 200) lines.shift()
             setScanStatus(message)
             setScanLog(lines.join("\n"))
+            trace("step", message)
           }
           let result: Awaited<ReturnType<typeof readExpiryViaRpp>>
           try { result = await readExpiryViaRpp(host, Number(port), log) }
@@ -196,12 +199,16 @@ async function run() {
   const rawParam = (Widget.parameter ?? "").trim()
   const action = (Script.queryParameters.action ?? "").trim()
 
+  // 每次运行重置日志，避免旧记录淹没本次结果。
+  traceReset()
+  traceBoot({ host: rppHost(), port: rppPort(), paired: String(hasRppPairing()), action: action || "(none)" })
+
   // 当通过小组件点击（配置了参数 scan 或 扫描自签），或者 URL Scheme 带有 action=scan 时，直接触发静默扫描
   if (rawParam === "scan" || rawParam === "扫描自签" || action === "scan") {
     try {
       HapticFeedback.lightImpact()
 
-      await Script.requestAccess(["fileSystem", "vpn", "localDevVPN"])
+      await Script.requestAccess(["fileSystem"])
       const result = await readExpiryViaRpp(rppHost(), Number(rppPort()))
       saveRppApps(result.apps)
       await readWidgetState(getSettings())
@@ -232,7 +239,7 @@ async function run() {
     Script.exit()
     return
   }
-  await Script.requestAccess(["fileSystem", "vpn", "localDevVPN"])
+  await Script.requestAccess(["fileSystem"])
   await Navigation.present({ element: <SettingsView initialState={await readWidgetState(settings)} /> })
   Script.exit()
 }

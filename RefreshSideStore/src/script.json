@@ -1,46 +1,46 @@
 {
+  "runInApp" : false,
+  "entry" : "index.tsx",
   "color" : "#2686C5",
-  "version" : "1.0.7",
+  "localizedNames" : {
+    "en" : "",
+    "es" : "",
+    "fr" : "",
+    "de" : "",
+    "pt" : "",
+    "it" : "",
+    "zh" : "",
+    "ru" : "",
+    "ja" : ""
+  },
+  "icon" : "arrow.trianglehead.2.clockwise.rotate.90",
+  "iconImage" : null,
+  "description" : "SideStore 签名倒计时 · 马蹄圈 · RefreshSideStore",
   "contributors" : [
 
   ],
-  "description" : "SideStore 签名倒计时 · 马蹄圈 · RefreshSideStore",
-  "localizedNames" : {
-    "de" : "",
-    "en" : "",
+  "localizedDescriptions" : {
     "ru" : "",
+    "it" : "",
+    "en" : "",
+    "de" : "",
     "ja" : "",
-    "pt" : "",
-    "fr" : "",
     "zh" : "",
     "es" : "",
-    "it" : ""
-  },
-  "localizedDescriptions" : {
-    "en" : "",
-    "ru" : "",
-    "de" : "",
-    "ja" : "",
-    "zh" : "",
-    "it" : "",
-    "pt" : "",
     "fr" : "",
-    "es" : ""
-  },
-  "author" : null,
-  "name" : "RefreshSideStore",
-  "icon" : "arrow.trianglehead.2.clockwise.rotate.90",
-  "runInApp" : false,
-  "iconImage" : null,
-  "remoteResource" : {
-    "url" : "https:\/\/github.com\/dompling\/Scripting\/tree\/main\/RefreshSideStore\/src",
-    "autoUpdateInterval" : 1800,
-    "hash" : "7f39dd741525172e1c4bb0293873c84b"
+    "pt" : ""
   },
   "permissions" : null,
-  "remoteDefinitionId" : null,
-  "entry" : "index.tsx",
+  "remoteResource" : {
+    "autoUpdateInterval" : 3600,
+    "url" : "https:\/\/raw.githubusercontent.com\/dompling\/Scripting\/main\/dist\/RefreshSideStore.zip",
+    "hash" : "810717ea90f06702b9e1e776a33dae4a"
+  },
+  "name" : "RefreshSideStore",
   "intentInputTypes" : [
     "text"
-  ]
+  ],
+  "author" : null,
+  "remoteDefinitionId" : null,
+  "version" : "1.0.7"
 }

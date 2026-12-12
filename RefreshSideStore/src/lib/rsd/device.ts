@@ -11,6 +11,7 @@ import { PairStore, PairVerifyClient, SocketPeer, StreamChannel, type PairingFil
 import { randomBytes, type Bytes } from "../util"
 import { RsdClient, requireService, type RsdHandshake } from "./rsd"
 import { TunnelStream, type ByteStream, type TunnelConnection } from "./stream"
+import { trace } from "../debug/trace"
 
 /** remoted's remote-pairing port, which the reflection carries. */
 export const REMOTED_PORT = 49152
@@ -84,7 +85,9 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
 
   const file = options.credentials?.file ?? store.load()
   if (file === null) throw new Error("this device is not paired: there is no pairing file to verify with")
+  trace("link", `pairing file loaded: udid=${(file as any).udid ?? "?"} deviceAltIrk=${file.deviceAltIrk ? file.deviceAltIrk.length + "B" : "null"}`)
   const signingKey = options.credentials?.signingKey ?? await store.signingKey(await store.identity())
+  trace("link", `signing key ready: ${signingKey ? "yes" : "no"}`)
 
   // 1. pair-verify against remoted. The raw X25519 secret it produces is the tunnel's PSK.
   say("connecting to remoted")
@@ -108,14 +111,17 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
           socket.once("connect", () => resolve())
           socket.once("error", reject)
         }))
+      trace("link", `TCP connected to ${options.address}:${remotePort}`)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      trace("link", `TCP connect FAIL ${options.address}:${remotePort} -> ${message}`)
       throw new Error(`remoted at ${options.address}:${remotePort} could not be reached: ${message}`)
     }
 
     const peer = new SocketPeer(socket)
     const verified = await within(timeoutMs, "pair-verify",
       new PairVerifyClient({ file, signingKey }, peer).run())
+    trace("link", `pair-verify OK psk=${verified.preSharedKey.length}B`)
     say("pair-verified")
 
     // Envelope sequence continues from pair-verify; encrypted nonces independently start at zero.
@@ -123,37 +129,65 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
       StreamChannel.connect(verified.preSharedKey, peer, verified.channel))
     const listenerPort = await within(timeoutMs, "createListener",
       channel.createListener(verified.preSharedKey))
+    trace("link", `createListener OK port=${listenerPort}`)
     say(`the device opened a tunnel listener on ${listenerPort}`)
 
     const ds: any = (globalThis as any).DeviceServices
     const vpn: any = (globalThis as any).VPN
     const openTunnel = ds?.openRSDTunnel ? ds.openRSDTunnel.bind(ds) : vpn?.localDevVPN?.openRSDTunnel?.bind(vpn.localDevVPN)
     const cancelOpening = ds?.cancelRSDTunnelOpening ? ds.cancelRSDTunnelOpening.bind(ds) : vpn?.localDevVPN?.cancelRSDTunnelOpening?.bind(vpn?.localDevVPN)
-    if (!openTunnel) throw new Error("this build has no RSD tunnel API")
+    trace("link", `tunnel API probe: DeviceServices=${typeof ds}(${ds && typeof ds === "object" ? Object.keys(ds).join(",") : "-"}) VPN=${typeof vpn} openTunnel=${typeof openTunnel}`)
     const psk = new Uint8Array(verified.preSharedKey)
     let activeTunnel: RsdTunnel
-    try {
-      activeTunnel = await within(timeoutMs * 2, "opening the RSD tunnel",
-        openTunnel({
-          host: options.address,
-          port: listenerPort,
-          preSharedKey: psk,
-          timeout: timeoutMs,
-        }), late => late.close())
-    } catch (error) {
-      try { await cancelOpening?.() } catch { /* best-effort */ }
-      const errObj = error as { code?: string; stage?: string; nativeCode?: number; message?: string } | null
-      const detail = errObj?.message ?? String(error)
-      const meta = [
-        `host=${options.address}`,
-        `port=${listenerPort}`,
-        `psk=${psk.length}B`,
-        errObj?.code ? `code=${errObj.code}` : "",
-        errObj?.stage ? `stage=${errObj.stage}` : "",
-        errObj?.nativeCode !== undefined ? `native=${errObj.nativeCode}` : "",
-      ].filter(Boolean).join(" ")
-      say(`openRSDTunnel 失败 (${meta}): ${detail}`)
-      throw new PostVerifyTunnelError(`${detail} (${meta})`)
+
+    if (!openTunnel) {
+      // 本构建没有原生隧道接口。这不是失败：pair-verify 已经拿到 PSK，
+      // 剩下的 TLS-PSK + CDTunnel + 用户态 IPv6/TCP 由 lib/tunnel 自己完成。
+      say("this build has no native tunnel API — using the built-in one")
+      trace("link", "no native openRSDTunnel, falling back to the built-in tunnel")
+      try {
+        const { openBuiltTunnel } = await import("../tunnel/built")
+        activeTunnel = await within(timeoutMs * 2, "opening the built-in RSD tunnel",
+          openBuiltTunnel({
+            host: options.address,
+            port: listenerPort,
+            preSharedKey: psk,
+            timeoutMs,
+          }) as Promise<RsdTunnel>,
+          late => late.close())
+        trace("link", `built-in tunnel OK host=${options.address} port=${listenerPort}`)
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        say(`built-in tunnel failed: ${detail}`)
+        trace("link", `built-in tunnel FAIL host=${options.address} port=${listenerPort} detail=${detail}`)
+        throw new PostVerifyTunnelError(`内置隧道建立失败：${detail}`)
+      }
+    } else {
+      try {
+        activeTunnel = await within(timeoutMs * 2, "opening the RSD tunnel",
+          openTunnel({
+            host: options.address,
+            port: listenerPort,
+            preSharedKey: psk,
+            timeout: timeoutMs,
+          }), late => late.close())
+        trace("link", `openRSDTunnel OK host=${options.address} port=${listenerPort}`)
+      } catch (error) {
+        try { await cancelOpening?.() } catch { /* best-effort */ }
+        const errObj = error as { code?: string, stage?: string, nativeCode?: number, message?: string } | null
+        const detail = errObj?.message ?? String(error)
+        const meta = [
+          `host=${options.address}`,
+          `port=${listenerPort}`,
+          `psk=${psk.length}B`,
+          errObj?.code ? `code=${errObj.code}` : "",
+          errObj?.stage ? `stage=${errObj.stage}` : "",
+          errObj?.nativeCode !== undefined ? `native=${errObj.nativeCode}` : "",
+        ].filter(Boolean).join(" ")
+        say(`openRSDTunnel 失败 (${meta}): ${detail}`)
+        trace("link", `openRSDTunnel FAIL ${meta} detail=${detail}`)
+        throw new PostVerifyTunnelError(`${detail} (${meta})`)
+      }
     }
     tunnel = activeTunnel
     const state = await within(timeoutMs, "reading the RSD tunnel state", activeTunnel.getState())
@@ -161,6 +195,7 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
       throw new Error(`the tunnel reported no RSD port: ${JSON.stringify(state)}`)
     }
     say(`tunnel up — RSD on port ${state.rsdPort} at ${state.serverAddress ?? options.address}`)
+    trace("link", `tunnel state rsdPort=${state.rsdPort} server=${state.serverAddress ?? "-"}`)
 
     const control = new TunnelStream(await within(timeoutMs, "opening the RSD control connection",
       connectOn(activeTunnel, state.rsdPort, "the RSD control connection"),
@@ -174,6 +209,7 @@ export async function openDeviceLink(options: OpenDeviceOptions): Promise<Device
       try { await control.close() } catch { /* already closed */ }
     }
     say(`the device advertised ${handshake.services.size} services`)
+    trace("link", `RSD handshake OK services=${handshake.services.size}`)
 
     return {
       handshake,

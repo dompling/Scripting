@@ -4,6 +4,7 @@ import { validateAuthTag } from "../rpp/siphash"
 import { fromUtf8 } from "../util/bytes"
 import { openDeviceLink, PostVerifyTunnelError, type DeviceLink } from "../rsd/device"
 import { probeTcp } from "../rsd/probe"
+import { trace } from "../debug/trace"
 
 export type ConnectionLog = (message: string) => void
 export interface ReaderConnection { link: DeviceLink; host: string; port: number }
@@ -131,9 +132,16 @@ function isPeerClosedError(message: string): boolean {
 
 export async function connectReader(host: string, preferredPort: number, log: ConnectionLog = () => {}): Promise<ReaderConnection> {
   const address = reflectedIPv4(host)
+  trace("connect", `enter host=${host}->${address} preferredPort=${preferredPort}`)
   const pair = new PairStore()
-  if (!pair.hasDeviceIrk()) throw new Error("没有 RPP 配对记录。请先完成设备配对，或从文件/剪贴板导入已有配对记录。")
+  const hasIrk = pair.hasDeviceIrk()
+  trace("connect", `hasDeviceIrk=${hasIrk}`)
+  if (!hasIrk) {
+    trace("connect", "ABORT: 无配对记录，未发出任何网络请求")
+    throw new Error("没有 RPP 配对记录。请先完成设备配对，或从文件/剪贴板导入已有配对记录。")
+  }
   await prepareReaderVPN(log)
+  trace("connect", "prepareReaderVPN done")
   const tried = new Set<string>()
   const failures: string[] = []
   const codes = new Map<string, number>()
@@ -145,6 +153,7 @@ export async function connectReader(host: string, preferredPort: number, log: Co
     tried.add(key)
     if (probe) {
       const result = await probeTcp(targetHost, port, 1200)
+      trace("probe", `${targetHost}:${port} open=${result.open} code=${result.code ?? "-"}`)
       if (!result.open) {
         const code = result.code ?? "UNKNOWN"
         codes.set(code, (codes.get(code) ?? 0) + 1)
@@ -154,11 +163,14 @@ export async function connectReader(host: string, preferredPort: number, log: Co
     }
     reachable++
     log(`${targetHost}:${port} 可连接，校验配对记录并建立 RSD 隧道…`)
+    trace("attempt", `openDeviceLink start ${targetHost}:${port}`)
     try {
       const link = await openDeviceLink({ address: targetHost, remotedPort: port, stepTimeoutMs: 11000, onStep: log })
+      trace("attempt", `openDeviceLink OK services=${link.handshake.services.size}`)
       log(`RSD 连接成功：${link.handshake.services.size} 项服务`)
       return { connection: { link, host: targetHost, port }, peerClosed: false }
     } catch (error) {
+      trace("attempt", `openDeviceLink FAIL ${error instanceof Error ? error.name + ": " + error.message : String(error)}`)
       if ((typeof PostVerifyTunnelError === "function" && error instanceof PostVerifyTunnelError) ||
           (error instanceof Error && error.name === "PostVerifyTunnelError")) {
         log(`端口 ${port} 已通过 pair-verify，但建立 RSD 隧道失败：${error.message}`)
@@ -207,7 +219,7 @@ export async function connectReader(host: string, preferredPort: number, log: Co
     await Promise.all(batch)
     if (open.length >= MAX_FAKE_OPEN_SCAN) {
       abortedByFakeOpen = true
-      log(`检测到 ${open.length} 个端口异常“假开放”（通常为代理 VIF 接管或触发限流），立即中止扫描`)
+      log(`检测到 ${open.length} 个端口“可连接”（代理 VIF 会应答任意端口），端口扫描在回环下无意义，中止`)
       break
     }
     if ((base - SCAN_START) % (SCAN_BATCH * 16) === 0) {
@@ -218,10 +230,11 @@ export async function connectReader(host: string, preferredPort: number, log: Co
 
   if (abortedByFakeOpen) {
     throw new Error(
-      `对 ${address} 扫描时出现大量连续假开放端口（已中止，避免触发 Surge 异常警告）。\n` +
-      "这通常表示 Surge 等代理的虚拟网卡先应答了 TCP 握手但后端未通，或刚触发了代理限流。\n" +
-      "请按顺序处理：\n1. 重连/重启 Surge，并确认已启用 10.7.0.1 回环模块且未对 10.7.0.1 启用代理/MITM；\n" +
-      "2. 开关一次 Wi-Fi 或飞行模式让系统重新广播配对端口；\n3. 再回来重新检测或扫描。",
+      `对 ${address} 扫描时出现大量连续“可连接”端口（已中止，避免无意义地扫完整个区间）。\n` +
+      "回环环境下这是预期现象：代理的虚拟网卡会对任何端口先应 TCP 握手，\n" +
+      "所以「能连上」并不等于「那里真的有服务」，端口扫描本身在这里就没什么意义。\n" +
+      "配对端口不用扫：RemotePairing 的端口能从 Bonjour 发现，或者直接走 49152。\n" +
+      "如果确实要手动找：重启一次 Surge 让虚拟网卡重读配置，然后再试。",
     )
   }
 
